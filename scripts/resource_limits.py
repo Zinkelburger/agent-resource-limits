@@ -28,13 +28,27 @@ SLICE = os.environ.get('AGENT_LIMITS_SLICE', 'agentlimits.slice')
 PROCESS = os.environ.get('AGENT_LIMITS_PROCESS', 'claude' if SLICE == 'agentlimits.slice' else '')
 RUNTIME = os.environ.get('XDG_RUNTIME_DIR') or f'/run/user/{os.getuid()}'
 RUN = os.path.join(RUNTIME, SLICE.removesuffix('.slice'))
-DATA = os.environ.get('CLAUDE_PLUGIN_DATA') or os.path.expanduser('~/.local/state/agent-resource-limits')
+NAME = 'agent-resource-limits'
+
+
+def data_folder():
+    """Hooks are told where it is; from a terminal, look where Claude Code keeps it."""
+    config = os.environ.get('CLAUDE_CONFIG_DIR') or os.path.expanduser('~/.claude')
+    installed = os.path.join(config, 'plugins/data', f'{NAME}-{NAME}')
+    return os.environ.get('CLAUDE_PLUGIN_DATA') or (
+        installed if os.path.isdir(installed) else os.path.expanduser(f'~/.local/state/{NAME}'))
+
+
+DATA = data_folder()
+LOG = os.path.join(DATA, 'events.jsonl')
+LOG_LIMIT = 5_000_000  # bytes; one older file of the same size is kept
 CORES = len(os.sched_getaffinity(0)) if hasattr(os, 'sched_getaffinity') else os.cpu_count() or 1
 MEMORY_SHARE = 0.75  # of RAM, for all sessions together
 SLOW_SECONDS = 10    # a command this long, that also uses CPU, is worth queueing
 SETTLE_SECONDS = 4   # time for a started command to show up as load
 MIN_FREE_MEMORY = 0.10
 KEEP = 7             # past runs remembered per command
+PATIENCE = 30        # seconds to give systemd, which can take over 10 on a loaded machine
 
 
 # --- what a shell command runs ----------------------------------------------
@@ -54,7 +68,7 @@ PREFIX_ARGS = {'nice': {'-n'}, 'ionice': {'-c', '-n'}, 'timeout': {'-s', '-k'}, 
 # Programs whose first argument says what actually runs.
 RUNNERS = frozenset('''python python2 python3 node bash sh zsh ruby perl npx npm pnpm yarn bun bunx
     uv uvx cargo mix flutter dart make go docker podman gradle mvn'''.split())
-HEREDOC = re.compile(r"<<-?\s*(['\"]?)(\w+)\1([^\n]*)\n.*?\n[ \t]*\2(?=\n|$|\))", re.S)
+HEREDOC = re.compile(r"<<-?\s*(['\"]?)(\w+)\1([^\n]*)(?:\n.*?)??(?:\n[ \t]*\2(?=\n|$|\))|\Z)", re.S)
 QUOTED = re.compile(r"\\\n|\\.|'[^']*'|\"(?:\\.|[^\"\\])*\"|(?<![\w$&{(])#[^\n]*", re.S)
 SPLIT = re.compile(r'\|\|?|&&|[;\n]|&(?![>\d])|(?<!\$)\(|\$\(|\)|`')
 # Assumed heavy until there is history to judge by.
@@ -80,7 +94,7 @@ def _plain(match):
 
 def programs(command):
     """Names of the programs in a shell command that are not known to be cheap."""
-    command = HEREDOC.sub(lambda m: m[3] + '\n', command[:20000])
+    command = HEREDOC.sub(lambda m: m[3] + '\n', command[:50000])
     command = QUOTED.sub(_plain, command)
     variables, found = {}, set()
 
@@ -138,6 +152,18 @@ def save_json(path, value):
     os.replace(temporary, path)
 
 
+def log(event, **fields):
+    """One line per event. Program names only: a full command can hold a password."""
+    with contextlib.suppress(OSError):
+        os.makedirs(DATA, exist_ok=True)
+        with contextlib.suppress(FileNotFoundError):
+            if os.path.getsize(LOG) > LOG_LIMIT:
+                os.replace(LOG, LOG + '.1')
+        line = json.dumps({'time': time.strftime('%FT%T%z'), 'event': event, **fields}) + '\n'
+        with open(LOG, 'a') as f:
+            f.write(line)
+
+
 def history_path():
     return os.path.join(DATA, 'history.json')
 
@@ -183,6 +209,26 @@ def sample_running(seconds=1.0):
 def memory():
     with open('/proc/meminfo') as f:
         return {line.split(':')[0]: int(line.split()[1]) * 1024 for line in f}
+
+
+def pressure(path):
+    """Percent of the last minute in which something in a cgroup waited for a core."""
+    with contextlib.suppress(OSError, ValueError, IndexError):
+        with open(f'/sys/fs/cgroup{path}/cpu.pressure') as f:
+            return float(f.readline().split()[2].split('=')[1])
+    return None
+
+
+def machine():
+    """How busy things are now. `desktop` is the number this plugin exists to keep low."""
+    m, state = memory(), {'threads': running_threads()}
+    state['free_gb'] = round(m['MemAvailable'] / 2**30, 1)
+    with contextlib.suppress(OSError):
+        path = cgroup_of(os.getpid())
+        if covered(path):
+            top = path.split(f'/{SLICE}/')[0]
+            state.update(desktop=pressure(f'{top}/app.slice'), agents=pressure(f'{top}/{SLICE}'))
+    return state
 
 
 def shortage():
@@ -234,7 +280,7 @@ def wait_for_room(limit):
 # --- the shared slice -------------------------------------------------------
 
 def systemctl(*args):
-    return subprocess.run(['systemctl', '--user', *args], check=True, timeout=8,
+    return subprocess.run(['systemctl', '--user', *args], check=True, timeout=PATIENCE,
                           capture_output=True, text=True).stdout
 
 
@@ -331,13 +377,14 @@ def move(session):
          '6', 'Description', 's', 'Claude Code session (agent-resource-limits)', 'PIDs', 'au', '1', str(session),
          'Slice', 's', SLICE, 'CollectMode', 's', 'inactive-or-failed', 'OOMPolicy', 's', 'continue',
          'CPUWeight', 't', '100', '0'],
-        check=True, timeout=8, capture_output=True)
-    for _ in range(60):
-        if covered(cgroup_of(session)):
-            break
+        check=True, timeout=PATIENCE, capture_output=True)
+    # Giving up early would leave the children behind for good, since by the next
+    # try the session itself is in the slice.
+    deadline = time.monotonic() + PATIENCE
+    while not covered(cgroup_of(session)):
+        if time.monotonic() > deadline:
+            return
         time.sleep(0.05)
-    else:
-        return
     # One at a time, since systemd refuses a whole list when one process in it has
     # exited. Again until nothing is left: a child can start another meanwhile.
     target = '/sys/fs/cgroup' + cgroup_of(session) + '/cgroup.procs'
@@ -362,13 +409,16 @@ def join_slice():
     if session is None or covered(cgroup_of(session)):
         return
     failed = os.path.join(RUN, 'unsupported')
-    if os.path.exists(failed):  # tried since the last reboot
-        return
+    with contextlib.suppress(OSError):
+        if time.time() - os.path.getmtime(failed) < 600:  # do not slow every command down
+            return
     os.makedirs(RUN, exist_ok=True)
     with open(os.path.join(RUN, 'join'), 'w') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         try:
             prepare_slice()
+            with contextlib.suppress(FileNotFoundError):
+                os.remove(failed)
         except Exception as error:
             with open(failed, 'w') as f:
                 f.write(repr(error))
@@ -378,6 +428,7 @@ def join_slice():
             with contextlib.suppress(OSError, subprocess.SubprocessError):
                 if not covered(cgroup_of(pid)) and not opted_out(pid):
                     move(pid)
+                    log('joined', pid=pid, ok=covered(cgroup_of(pid)))
 
 
 def cpu_seconds():
@@ -401,6 +452,12 @@ def note_path(event):
     return os.path.join(RUN, 'runs', re.sub(r'\W', '_', str(event.get('tool_use_id')))[:80])
 
 
+def about(event, names):
+    """What an agent needs to find the full command in the session's transcript."""
+    return {'id': event.get('tool_use_id'), 'session': event.get('session_id'),
+            'project': os.path.basename(event.get('cwd') or ''), 'programs': names[:10]}
+
+
 def before(event):
     with contextlib.suppress(Exception):
         join_slice()  # covers sessions that were open when the plugin was installed
@@ -408,16 +465,23 @@ def before(event):
     if not names:
         return
     history = load_json(history_path(), {})
-    if any(is_heavy(n, history) for n in names):
+    waited, reason = 0.0, None
+    heavy = any(is_heavy(n, history) for n in names)
+    if heavy:
+        # Logged first: a turn with no command after it was cancelled while it waited.
+        log('turn', **about(event, names))
         try:
             limit = min(540.0, float(os.environ.get('AGENT_LIMITS_MAX_WAIT', '')))
         except ValueError:
             limit = 240.0
-        seconds, reason = wait_for_room(limit)
-        if seconds >= 20:
-            tell_claude(event, f'agent-resource-limits: this command waited {seconds:.0f}s for its turn because {reason}. '
+        waited, reason = wait_for_room(limit)
+        if waited >= 20:
+            tell_claude(event, f'{NAME}: this command waited {waited:.0f}s for its turn because {reason}. '
                                'Other Claude Code sessions share this machine; the wait is not part of its run time.')
-    save_json(note_path(event), {'cpu': cpu_seconds(), 'running': running_threads()})
+    note = {'cpu': cpu_seconds(), 'heavy': heavy, 'start': machine()}
+    if waited >= 1:
+        note.update(waited=round(waited, 1), reason=reason)
+    save_json(note_path(event), note)
 
 
 def after(event):
@@ -426,20 +490,28 @@ def after(event):
         os.remove(note_path(event))
     seconds = (event.get('duration_ms') or 0) / 1000
     names = programs(event['tool_input'].get('command') or '')
+    failed = event['hook_event_name'] == 'PostToolUseFailure'
     response = event.get('tool_response')
-    background = event['tool_input'].get('run_in_background') or (
-        isinstance(response, dict) and response.get('backgroundTaskId'))
-    if not names or not note or background or not seconds or event.get('is_interrupt'):
+    background = bool(event['tool_input'].get('run_in_background') or (
+        isinstance(response, dict) and response.get('backgroundTaskId')))
+    if not names and seconds < SLOW_SECONDS:
         return
-    used = cpu_seconds()
-    if used is not None and note.get('cpu') is not None:
-        with contextlib.suppress(OSError):
-            remember(names, seconds, max(0, used - note['cpu']) / seconds)
-    running = max(note.get('running', 0), running_threads())
-    if event['hook_event_name'] == 'PostToolUseFailure' and seconds >= 5 and running >= 1.5 * CORES:
-        tell_claude(event, f'agent-resource-limits: the machine was overloaded while this ran ({running} threads wanted {CORES} '
+    used, end = cpu_seconds(), machine()
+    cores = None
+    if seconds and used is not None and note.get('cpu') is not None:
+        cores = round(max(0, used - note['cpu']) / seconds, 2)
+    threads = max(note.get('start', {}).get('threads', 0), end['threads'])
+    warn = bool(names and note) and failed and not background and not event.get('is_interrupt') \
+        and seconds >= 5 and threads >= 1.5 * CORES
+    if warn:
+        tell_claude(event, f'{NAME}: the machine was overloaded while this ran ({threads} threads wanted {CORES} '
                            'cores). If it failed on a timeout or a timing check, rerun that part alone before '
                            'treating it as a bug.')
+    note.pop('cpu', None)
+    log('command', **about(event, names), **note, seconds=round(seconds, 1), cores=cores, failed=failed,
+        background=background, warned=warn, end=end)
+    if names and cores is not None and not background and not event.get('is_interrupt'):
+        remember(names, seconds, cores)
 
 
 def status():
@@ -470,6 +542,7 @@ def status():
                     f"{m['MemAvailable'] / 2**30:.0f} GB of memory free")
     history = load_json(history_path(), {})
     heavy = [n for n in history if is_heavy(n, history)]
+    line('log', LOG)
     line('learned', f'{len(history)} commands, {len(heavy)} heavy' + (': ' + ', '.join(heavy[-8:]) if heavy else ''))
 
 
@@ -488,10 +561,7 @@ def main():
         event = json.load(sys.stdin)
         {'session': lambda e: join_slice(), 'before': before, 'after': after}[action](event)
     except Exception as error:  # never stand in the way of a command
-        with contextlib.suppress(OSError):
-            os.makedirs(RUN, exist_ok=True)
-            with open(os.path.join(RUN, 'errors.log'), 'a') as log:
-                log.write(f'{time.strftime("%F %T")} {action}: {error!r}\n')
+        log('error', action=action, error=repr(error))
 
 
 if __name__ == '__main__':

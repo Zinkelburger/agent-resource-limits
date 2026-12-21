@@ -64,9 +64,16 @@ Set these in the environment that starts `claude`.
 | `AGENT_LIMITS_OFF=1` | Leaves this session alone |
 | `AGENT_LIMITS_MAX_WAIT=60` | Longest wait for a turn, in seconds (default 240) |
 
+## Log
+
+What it did is recorded in `~/.claude/plugins/data/agent-resource-limits-agent-resource-limits/events.jsonl`: which programs ran, for how long, how long they waited, and how busy the machine was. It holds program names and not full commands, stays under 10 MB, and never leaves your machine.
+
+- `/agent-resource-limits:improve` has Claude read the log and suggest changes to the plugin.
+- `python3 scripts/report.py 7` prints a summary of the last 7 days.
+
 ## Remove it
 
-`/plugin uninstall agent-resource-limits@agent-resource-limits`. Open sessions stay in the group until you close them, and the group is gone after a reboot.
+`/plugin uninstall agent-resource-limits@agent-resource-limits`. This also deletes the log, unless you add `--keep-data` to `claude plugin uninstall`. Open sessions stay in the group until you close them, and the group is gone after a reboot.
 
 ## Similar tools
 

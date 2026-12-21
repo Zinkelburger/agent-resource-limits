@@ -1,0 +1,52 @@
+# agent-resource-limits
+
+A Claude Code plugin that keeps parallel sessions from freezing a Linux desktop. The README says what it does for a user.
+
+## Where things are
+
+| Path | What |
+|---|---|
+| `scripts/resource_limits.py` | All behaviour. Hooks call it with `session`, `before` or `after`; `status` is for people |
+| `scripts/report.py [DAYS]` | Summary of the log. Start here to find what to improve |
+| `hooks/hooks.json` | Which hook runs what |
+| `tests/test_resource_limits.py` | Unit tests, and live ones against systemd |
+| `bench/desktop.py` | How smooth a desktop app is right now. Run it before and after a change |
+| `bench/replay.py` | Runs past commands from your transcripts through the heavy-command detector |
+
+Data is in `~/.claude/plugins/data/agent-resource-limits-agent-resource-limits/`:
+
+- `events.jsonl`: one line per event. `turn` is a heavy command asking to start, `command` is one that finished, `joined` is a session entering the group, `error` is a failure in the plugin. A `turn` with no `command` for the same `id` was cancelled or is still running.
+- `history.json`: the last 7 runs of each program as `[seconds, cores]`.
+
+In a `command`, `start` and `end` hold the machine's state: `threads` wanting a core, `free_gb`, and `desktop` and `agents`, the percent of the last minute that something in that group waited for CPU. `cores` is measured for the whole session, so commands running side by side inflate each other. The log has program names and not full commands, because commands can hold secrets. Keep it that way.
+
+## Rules
+
+- A failure here must never stop or change a user's command. Errors go to the log.
+- `before` runs ahead of every shell command. Keep it to the standard library and fast.
+- Decide with measurements. Several obvious ideas turned out wrong; see below.
+
+## Traps already found
+
+- **`nice` does not work across terminal tabs.** Each tab has its own cgroup. A test that seems to show otherwise has probably not turned on the CPU controller: give every test scope `-p CPUWeight=100`.
+- **No dashes in the slice name.** systemd reads `a-b.slice` as `b` inside `a`, and `a` has normal priority.
+- **Limits go in a file that sorts last (`zz-`).** `set-property` loses to a user's own defaults for all slices after a `daemon-reload`.
+- **`CPUWeight=idle` is no better than 1 for apps and has a worse worst case for agents.**
+- **A few sessions outside the group starve the ones inside.** That is why the first session brings in all the others.
+- **Move processes one at a time.** systemd refuses the whole list if one of them has exited.
+- **systemd can take over 10 seconds to move a session on a loaded machine.** Stop waiting early and its children stay outside.
+- **A hook that exits with 2 blocks the command**, and Python exits with 2 when its file is missing. So hooks check for the file first.
+- **Live tests must run in their own scope (`OWN_SCOPE`).** Without it they once moved, and then killed, real processes of the session that ran them.
+- **The load average is misleading here.** It counts throttled work. Use the running-thread count.
+
+## Test
+
+`python3 tests/test_resource_limits.py`, and `claude plugin validate . --strict`. For a real session that does not touch the others, set `AGENT_LIMITS_SLICE=agentlimitstry.slice` and run `claude -p "..." --plugin-dir . --allowedTools Bash`.
+
+If the plugin was installed from this folder, open sessions run these files directly, so an edit is live at once.
+
+## Not known yet
+
+- How much the queue helps. The CPU group and memory cap are measured; the queue is not.
+- Whether the 4-minute limit, the 10-second threshold for heavy and "fewer threads than cores" are good values.
+- How it behaves on other distributions and older kernels.

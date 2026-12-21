@@ -6,7 +6,7 @@
           {
             "type": "command",
             "command": "f=\"${CLAUDE_PLUGIN_ROOT}/scripts/resource_limits.py\"; [ ! -f \"$f\" ] || exec python3 -I \"$f\" session",
-            "timeout": 20
+            "timeout": 90
           }
         ]
       }

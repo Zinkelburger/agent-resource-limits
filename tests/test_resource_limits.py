@@ -12,9 +12,20 @@ import unittest
 SCRIPT = Path(__file__).resolve().parent.parent / 'scripts' / 'resource_limits.py'
 SLICE = f'agentlimitstest{os.getpid()}.slice'
 os.environ['AGENT_LIMITS_SLICE'] = SLICE
+os.environ['CLAUDE_PLUGIN_DATA'] = tempfile.mkdtemp()  # never the real log
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(SCRIPT.parent))
 import resource_limits as b  # noqa: E402
+
+
+def tearDownModule():
+    subprocess.run(['systemctl', '--user', 'stop', SLICE], capture_output=True)
+    shutil.rmtree(b.RUN, ignore_errors=True)
+    shutil.rmtree(os.environ['CLAUDE_PLUGIN_DATA'], ignore_errors=True)
+    config = Path(b.RUNTIME, 'systemd/user', SLICE + '.d')
+    if config.exists():
+        shutil.rmtree(config)
+        subprocess.run(['systemctl', '--user', 'daemon-reload'], capture_output=True)
 
 
 class Programs(unittest.TestCase):
@@ -39,6 +50,8 @@ class Programs(unittest.TestCase):
     def test_heredoc_text_is_not_a_command(self):
         self.check("cat > a.sh <<'EOF'\nnpm test\nmake\nEOF\nls")
         self.check("python3 - <<'E'\nimport json\nmake = 1\nE", 'python3')
+        self.check("cat > a <<'A'\nnpm test\nA\ncat > b <<'B'\nmake\nB\nls")
+        self.check("cat > a.sh <<'EOF' | tee b\nnpm test\nmake")  # cut off before the end
 
     def test_odd_input_does_not_raise(self):
         for command in ('', '"', "it's", '$(', '<<E', '((((', '\\', 'a' * 50000, '\0'):
@@ -82,6 +95,46 @@ class Hooks(unittest.TestCase):
             r = subprocess.run(['sh', '-c', command], input='{}', capture_output=True, text=True,
                                env={**os.environ, 'CLAUDE_PLUGIN_ROOT': '/nonexistent'})
             self.assertEqual((r.returncode, r.stdout, r.stderr), (0, '', ''), command)
+
+
+class Log(unittest.TestCase):
+    def run_hook(self, action, payload, data, **env):
+        r = subprocess.run([*OWN_SCOPE, sys.executable, '-c', PARENT, *hook(action, {})[0]], input=json.dumps(payload),
+                           capture_output=True, text=True, env={**os.environ, 'CLAUDE_PLUGIN_DATA': data, **env})
+        self.assertEqual((r.returncode, r.stderr), (0, ''))
+
+    @unittest.skipUnless(shutil.which('systemd-run') and os.environ.get('XDG_RUNTIME_DIR'), 'no systemd user session')
+    def test_a_command_is_logged_without_its_text_and_reported(self):
+        call = {'tool_use_id': 't9', 'session_id': 's1', 'cwd': '/home/x/shop',
+                'tool_input': {'command': 'TOKEN=hunter2 npm test -- --password swordfish'}}
+        with tempfile.TemporaryDirectory() as data:
+            self.run_hook('before', {**call, 'hook_event_name': 'PreToolUse'}, data, AGENT_LIMITS_MAX_WAIT='1')
+            self.run_hook('after', {**call, 'hook_event_name': 'PostToolUse', 'duration_ms': 30000}, data)
+            self.run_hook('after', {'hook_event_name': 'PostToolUse'}, data)
+            text = Path(data, 'events.jsonl').read_text()
+            report = subprocess.run([sys.executable, str(SCRIPT.parent / 'report.py')], capture_output=True, text=True,
+                                    env={**os.environ, 'CLAUDE_PLUGIN_DATA': data})
+        self.assertNotRegex(text, 'hunter2|swordfish')
+        events = [json.loads(line) for line in text.splitlines()]
+        self.assertEqual([e['event'] for e in events if e['event'] != 'joined'], ['turn', 'command', 'error'])
+        command = next(e for e in events if e['event'] == 'command')
+        self.assertEqual((command['programs'], command['project'], command['heavy'], command['seconds']),
+                         (['npm test'], 'shop', True, 30.0))
+        self.assertIn('threads', command['start'])
+        self.assertEqual(report.returncode, 0, report.stderr)
+        self.assertIn('1 commands, 1 sessions, 1 plugin errors', report.stdout)
+
+    def test_the_log_does_not_grow_for_ever(self):
+        old = b.DATA, b.LOG, b.LOG_LIMIT
+        with tempfile.TemporaryDirectory() as data:
+            b.DATA, b.LOG, b.LOG_LIMIT = data, os.path.join(data, 'events.jsonl'), 2000
+            try:
+                for i in range(200):
+                    b.log('command', n=i)
+                self.assertLess(sum(p.stat().st_size for p in Path(data).iterdir()), 4500)
+                self.assertIn('"n": 199', Path(b.LOG).read_text())
+            finally:
+                b.DATA, b.LOG, b.LOG_LIMIT = old
 
 
 class Queue(unittest.TestCase):
@@ -143,13 +196,6 @@ PARENT = 'import subprocess, sys; sys.exit(subprocess.run(sys.argv[1:]).returnco
 @unittest.skipUnless(subprocess.run(['systemctl', '--user', 'show-environment'], capture_output=True).returncode == 0,
                      'no systemd user session')
 class Live(unittest.TestCase):
-    @classmethod
-    def tearDownClass(cls):
-        subprocess.run(['systemctl', '--user', 'stop', SLICE], capture_output=True)
-        shutil.rmtree(Path(b.RUNTIME, 'systemd/user', SLICE + '.d'), ignore_errors=True)
-        shutil.rmtree(b.RUN, ignore_errors=True)
-        subprocess.run(['systemctl', '--user', 'daemon-reload'], capture_output=True)
-
     def session(self, action, payload, then='true'):
         with tempfile.TemporaryDirectory() as data:
             r = subprocess.run([*OWN_SCOPE, sys.executable, '-c', SESSION, str(SCRIPT), action, json.dumps(payload), then],
@@ -166,8 +212,8 @@ class Live(unittest.TestCase):
 
     def test_a_busy_session_and_its_orphans_join(self):
         # Short-lived children all the while, and a job whose parent has exited.
-        script = ('(sleep 25 & echo $! > "$1/orphan"); (while :; do /bin/true; done) & echo $! > "$1/busy"; '
-                  '"$2" -I "$3" session < "$1/in"; sleep 25')
+        script = ('(sleep 50 & echo $! > "$1/orphan"); (while :; do /bin/true; done) & echo $! > "$1/busy"; '
+                  '"$2" -I "$3" session < "$1/in"; sleep 50')
         with tempfile.TemporaryDirectory() as folder:
             Path(folder, 'in').write_text('{}')
             keep = [*OWN_SCOPE, sys.executable, '-c', PARENT]
@@ -175,7 +221,7 @@ class Live(unittest.TestCase):
                                        env={**os.environ, 'CLAUDECODE': '1'}, start_new_session=True)
             try:
                 pids = []
-                for _ in range(100):
+                for _ in range(200):
                     time.sleep(0.2)
                     pids = [int(Path(folder, n).read_text()) for n in ('orphan', 'busy') if Path(folder, n).exists()]
                     if len(pids) == 2 and all(SLICE in b.cgroup_of(p) for p in [session.pid, *pids]):
@@ -255,7 +301,7 @@ class Live(unittest.TestCase):
         payload = {'hook_event_name': 'PostToolUseFailure', 'tool_use_id': 't2', 'duration_ms': 9000,
                    'tool_input': {'command': 'npm test'}, 'error': 'Exit code 1'}
         for running, expected in ((0, ''), (b.CORES * 9, 'overloaded')):
-            b.save_json(b.note_path(payload), {'cpu': None, 'running': running})
+            b.save_json(b.note_path(payload), {'cpu': None, 'start': {'threads': running}})
             if running == 0 and b.running_threads() >= b.CORES:
                 continue  # this machine really is overloaded at the moment
             args, text, env = hook('after', payload)
