@@ -1,0 +1,53 @@
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "f=\"${CLAUDE_PLUGIN_ROOT}/scripts/resource_limits.py\"; [ ! -f \"$f\" ] || exec python3 -I \"$f\" session",
+            "timeout": 20
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "f=\"${CLAUDE_PLUGIN_ROOT}/scripts/resource_limits.py\"; [ ! -f \"$f\" ] || exec python3 -I \"$f\" before",
+            "timeout": 590,
+            "statusMessage": "Checking for spare CPU"
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "f=\"${CLAUDE_PLUGIN_ROOT}/scripts/resource_limits.py\"; [ ! -f \"$f\" ] || exec python3 -I \"$f\" after",
+            "async": true,
+            "timeout": 20
+          }
+        ]
+      }
+    ],
+    "PostToolUseFailure": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "f=\"${CLAUDE_PLUGIN_ROOT}/scripts/resource_limits.py\"; [ ! -f \"$f\" ] || exec python3 -I \"$f\" after",
+            "timeout": 20
+          }
+        ]
+      }
+    ]
+  }
+}

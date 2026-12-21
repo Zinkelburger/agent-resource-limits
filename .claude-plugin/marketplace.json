@@ -1,0 +1,12 @@
+{
+  "name": "agent-resource-limits",
+  "description": "Keeps parallel Claude Code sessions from freezing a Linux desktop.",
+  "owner": { "name": "Andrew Bernal" },
+  "plugins": [
+    {
+      "name": "agent-resource-limits",
+      "source": "./",
+      "description": "Stops parallel Claude Code sessions from freezing your Linux desktop."
+    }
+  ]
+}
