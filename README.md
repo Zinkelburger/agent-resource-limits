@@ -46,7 +46,7 @@ It is one Python file with no dependencies, and makes no network requests. If an
 - Linux with systemd and cgroup v2, or Windows through WSL 2 with systemd turned on
 - Python 3.9 or later
 
-Tested on Fedora 44 with kernel 7.3. On macOS and native Windows it does nothing.
+Tested on Fedora 44 and Ubuntu 24.04. On Ubuntu 22.04, systemd does not let a normal user set CPU priority, so only the queue and the overload notes work there. On macOS and native Windows it does nothing.
 
 ## Good to know
 

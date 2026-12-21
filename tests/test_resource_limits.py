@@ -1,4 +1,5 @@
 """python3 tests/test_resource_limits.py   (the live tests need a systemd user session)"""
+import contextlib
 import json
 import os
 from pathlib import Path
@@ -185,11 +186,15 @@ early.kill()
 '''
 
 
+USER_CPU = False
 # Every process the live tests move starts in a scope of its own. Without that, the
 # tests share a cgroup with the terminal they run in, and could move and then stop
 # things that are not theirs.
 OWN_SCOPE = ['systemd-run', '--user', '--scope', '--quiet', '--collect', '--']
 # Stands between a test and the hook, so that the hook does not move the test itself.
+with contextlib.suppress(OSError):
+    USER_CPU = 'cpu' in Path(f'/sys/fs/cgroup/user.slice/user-{os.getuid()}.slice/user@{os.getuid()}.service'
+                             '/cgroup.controllers').read_text().split()
 PARENT = 'import subprocess, sys; sys.exit(subprocess.run(sys.argv[1:]).returncode)'
 
 
@@ -203,6 +208,7 @@ class Live(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         return json.loads(r.stdout)
 
+    @unittest.skipUnless(USER_CPU, 'systemd here does not let a user set CPU priority')
     def test_session_and_children_join(self):
         r = self.session('session', {'hook_event_name': 'SessionStart'}, 'cat /proc/self/cgroup')
         self.assertIn(SLICE, r['me'], r)
@@ -210,6 +216,7 @@ class Live(unittest.TestCase):
         self.assertIn(SLICE, r['out'])
         self.assertEqual(r['hook'], '')
 
+    @unittest.skipUnless(USER_CPU, 'systemd here does not let a user set CPU priority')
     def test_a_busy_session_and_its_orphans_join(self):
         # Short-lived children all the while, and a job whose parent has exited.
         script = ('(sleep 50 & echo $! > "$1/orphan"); (while :; do /bin/true; done) & echo $! > "$1/busy"; '
@@ -232,6 +239,7 @@ class Live(unittest.TestCase):
                 os.killpg(session.pid, 9)
                 session.wait()
 
+    @unittest.skipUnless(USER_CPU, 'systemd here does not let a user set CPU priority')
     def test_limits_hold_after_a_reload(self):
         self.session('session', {'hook_event_name': 'SessionStart'})
         subprocess.run(['systemctl', '--user', 'daemon-reload'], check=True)
@@ -240,6 +248,7 @@ class Live(unittest.TestCase):
         cap = int((root / 'memory.max').read_text())
         self.assertAlmostEqual(cap / b.memory()['MemTotal'], b.MEMORY_SHARE, places=2)
 
+    @unittest.skipUnless(USER_CPU, 'systemd here does not let a user set CPU priority')
     def test_open_sessions_join_at_their_next_command(self):
         r = self.session('before', {'hook_event_name': 'PreToolUse', 'tool_use_id': 't1', 'tool_input': {'command': 'ls'}})
         self.assertIn(SLICE, r['me'])
@@ -251,6 +260,7 @@ class Live(unittest.TestCase):
                                    capture_output=True, text=True)
                 self.assertEqual((r.returncode, r.stdout, r.stderr), (0, '', ''), (action, text))
 
+    @unittest.skipUnless(USER_CPU, 'systemd here does not let a user set CPU priority')
     def test_other_open_sessions_join_too_unless_opted_out(self):
         with tempfile.TemporaryDirectory() as folder:
             fake = Path(folder, 'bsfake')
@@ -289,6 +299,14 @@ class Live(unittest.TestCase):
             finally:
                 shell.kill()
                 shell.wait()
+
+    @unittest.skipIf(USER_CPU, 'CPU priority works here')
+    def test_says_why_when_it_cannot_work(self):
+        r = self.session('session', {'hook_event_name': 'SessionStart'})
+        self.assertNotIn(SLICE, r['me'])
+        self.assertEqual((r['hook'], r['err']), ('', ''))
+        text = subprocess.run([sys.executable, str(SCRIPT), 'status'], capture_output=True, text=True).stdout
+        self.assertIn('does not let a user set CPU priority', text)
 
     def test_off_switch(self):
         os.environ['AGENT_LIMITS_OFF'] = '1'

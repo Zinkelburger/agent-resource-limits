@@ -49,4 +49,4 @@ If the plugin was installed from this folder, open sessions run these files dire
 
 - How much the queue helps. The CPU group and memory cap are measured; the queue is not.
 - Whether the 4-minute limit, the 10-second threshold for heavy and "fewer threads than cores" are good values.
-- How it behaves on other distributions and older kernels.
+- How well it works elsewhere. The tests pass on Ubuntu 24.04, but the measurements are all from one Fedora laptop. Ubuntu 22.04 does not delegate the CPU controller to users, so only the queue works there.

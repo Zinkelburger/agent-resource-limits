@@ -337,6 +337,8 @@ def prepare_slice():
         systemctl('daemon-reload')
     systemctl('start', SLICE)
     root = '/sys/fs/cgroup' + systemctl('show', '-P', 'ControlGroup', SLICE).strip()
+    if not os.path.exists(root + '/cpu.weight'):
+        raise RuntimeError('systemd here does not let a user set CPU priority (Ubuntu 22.04 is one such system)')
     with open(root + '/cpu.weight') as weight, open(root + '/memory.max') as top:
         if (weight.read().strip(), top.read().strip()) != ('1', str(cap)):
             raise RuntimeError(f'{SLICE} did not accept its limits')
