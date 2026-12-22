@@ -12,6 +12,7 @@ A Claude Code plugin that keeps parallel sessions from freezing a Linux desktop.
 | `tests/test_resource_limits.py` | Unit tests, and live ones against systemd |
 | `bench/desktop.py` | How smooth a desktop app is right now. Run it before and after a change |
 | `bench/replay.py` | Runs past commands from your transcripts through the heavy-command detector |
+| `extras/no-rm-prompts/` | Optional hook that answers Claude Code's risky-`rm` prompt with "no". The plugin does not load it |
 
 Data is in `~/.claude/plugins/data/agent-resource-limits-agent-resource-limits/`:
 
