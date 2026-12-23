@@ -82,6 +82,9 @@ def main():
     print(f'\nERRORS IN THE PLUGIN ({len(kinds["error"])})')
     for text, n in collections.Counter(f'{e["action"]}: {e["error"]}' for e in kinds['error']).most_common(8):
         print(f'  {n:4} x {text[:200]}')
+    if os.path.isdir(limits.DATA):
+        with open(limits.REVIEWED, 'w'):  # the next automatic review counts from here
+            pass
 
 
 if __name__ == '__main__':

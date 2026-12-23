@@ -90,13 +90,18 @@ Set these in the environment that starts `claude`.
 | `AGENT_LIMITS_OFF=1` | Leaves this session alone |
 | `AGENT_LIMITS_MAX_WAIT=60` | Longest wait for a turn, in seconds (default 240) |
 | `AGENT_LIMITS_NO_CLEANUP=1` | Moves and deletes nothing. Claude is still told about its own mess |
+| `AGENT_LIMITS_REVIEW_DAYS=7` | Every 7 days, Claude reviews the log in the background and tells you what it would improve (default: never). `0` also turns off the one-time hint that you can run a review |
 | `AGENT_LIMITS_DISK=/path` | Where old temporary files go (default `/var/tmp`) |
 
 ## Log
 
 What it did is recorded in `~/.claude/plugins/data/agent-resource-limits-agent-resource-limits/events.jsonl`: which programs ran, for how long, how long they waited, and how busy the machine was. It also lists what was moved or removed. It holds program names and not full commands, stays under 10 MB, and never leaves your machine.
 
-- `/agent-resource-limits:improve` has Claude read the log and suggest changes to the plugin.
+- `/agent-resource-limits:improve` has Claude read the log and suggest changes to the plugin. To have that happen by itself, set `AGENT_LIMITS_REVIEW_DAYS`. It changes nothing without asking you.
+
+## Send in what you find
+
+If a review turns up a fix, Claude offers to open a pull request here. You see the diff and the text first, and nothing is sent unless you say yes. The log itself stays on your machine. All measurements so far come from one laptop, so results from other machines are especially welcome.
 - `python3 scripts/report.py 7` prints a summary of the last 7 days.
 
 ## Remove it

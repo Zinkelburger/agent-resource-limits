@@ -44,6 +44,7 @@ def data_folder():
 
 DATA = data_folder()
 LOG = os.path.join(DATA, 'events.jsonl')
+REVIEWED = os.path.join(DATA, 'reviewed')  # its time is when report.py last ran
 LOG_LIMIT = 5_000_000  # bytes; one older file of the same size is kept
 CORES = len(os.sched_getaffinity(0)) if hasattr(os, 'sched_getaffinity') else os.cpu_count() or 1
 MEMORY_SHARE = 0.75  # of RAM, for all sessions together
@@ -503,7 +504,7 @@ def look_around(event):
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     import housekeeping
     found = []
-    for look in (housekeeping.notes, lambda e: [housekeeping.tidy(e)]):
+    for look in (housekeeping.notes, lambda e: [housekeeping.tidy(e)], lambda e: [housekeeping.review(e)]):
         try:
             found += filter(None, look(event))
         except Exception as error:

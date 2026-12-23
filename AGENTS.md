@@ -17,7 +17,8 @@ A Claude Code plugin that keeps parallel sessions from freezing a Linux desktop.
 
 Data is in `~/.claude/plugins/data/agent-resource-limits-agent-resource-limits/`:
 
-- `events.jsonl`: one line per event. `turn` is a heavy command asking to start, `command` is one that finished, `joined` is a session entering the group, `error` is a failure in the plugin, `told` is a note to Claude about its own mess, `moved` and `removed` are cleanup, with the path or branch and its commit. A `turn` with no `command` for the same `id` was cancelled or is still running.
+- `events.jsonl`: one line per event. `turn` is a heavy command asking to start, `command` is one that finished, `joined` is a session entering the group, `error` is a failure in the plugin, `told` is a note to Claude about its own mess, `review` asked Claude for the periodic review, `moved` and `removed` are cleanup, with the path or branch and its commit. A `turn` with no `command` for the same `id` was cancelled or is still running.
+- `reviewed`: empty; its time is when `report.py` last ran.
 - `history.json`: the last 7 runs of each program as `[seconds, cores]`.
 
 In a `command`, `start` and `end` hold the machine's state: `threads` wanting a core, `free_gb`, and `desktop` and `agents`, the percent of the last minute that something in that group waited for CPU. `cores` is measured for the whole session, so commands running side by side inflate each other. The log has program names and not full commands, because commands can hold secrets. Keep it that way.

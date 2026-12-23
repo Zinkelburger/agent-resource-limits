@@ -38,6 +38,7 @@ MEMORY_SHARE = 0.20     # of RAM in one session's programs, before Claude is tol
 LEFTOVER_AGE = HOUR / 2
 SCRATCH_IDLE = 6 * HOUR       # then a closed session's temporary files move to disk
 SCRATCH_KEEP = 14 * 24 * HOUR  # and are deleted there
+REVIEW_COMMANDS = 200         # fewer say too little
 GIT_IDLE = 7 * 24 * HOUR
 BROWSER_WATCH = 0.75 * HOUR  # between two looks at a browser before it can count as lost
 BROWSER_IDLE = 0.003         # cores; an idle headless Chrome was measured at 0.001 or less
@@ -560,6 +561,46 @@ def tidy(event):
                                 f"({', '.join(names[:5])}{', ...' * (len(names) > 5)})")
                     undo = f' Commits of removed branches are in {limits.LOG}.'
         return f"cleaned up: {'; '.join(done)}.{undo} No action is needed." if done else None
+
+
+def review(event):
+    """Ask for a review of the log every AGENT_LIMITS_REVIEW_DAYS days, if the user set that.
+
+    Asks once a day until report.py has been run, and only where someone is there to read it.
+    Someone who did not set it hears once, ever, that they can start a review themselves.
+    """
+    setting = os.environ.get('AGENT_LIMITS_REVIEW_DAYS')
+    invited = os.path.join(limits.DATA, 'invited')
+    try:
+        days = float(setting or 7)
+    except ValueError:
+        return None
+    if days <= 0 or os.environ.get('CLAUDE_CODE_ENTRYPOINT') != 'cli' or (not setting and os.path.exists(invited)):
+        return None
+    if not os.path.exists(limits.REVIEWED):  # the first period starts now
+        os.makedirs(limits.DATA, exist_ok=True)
+        with open(limits.REVIEWED, 'w'):
+            return None
+    if age(limits.REVIEWED) < days * 24 * HOUR:
+        return None
+    commands = 0
+    for path in (limits.LOG + '.1', limits.LOG):
+        with contextlib.suppress(OSError), open(path) as f:
+            commands += sum('"event": "command"' in line for line in f)
+    if commands < REVIEW_COMMANDS or not due('review', 24 * HOUR):
+        return None
+    limits.log('review', invited=not setting)
+    if not setting:
+        with open(invited, 'w'):
+            pass
+        return ('this plugin has now recorded enough on this machine to see what it could do better. At the end of the '
+                'current task, tell the user once, in a sentence or two: /agent-resource-limits:improve has Claude look '
+                'for improvements and, if they like, send them to the project as a pull request. Do not start it yourself.')
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    return (f'the user turned on a review of this plugin every {days:g} days (AGENT_LIMITS_REVIEW_DAYS), and it is due. '
+            f'Have one background subagent do steps 1 to 4 of {root}/skills/improve/SKILL.md, where '
+            f'${{CLAUDE_PLUGIN_ROOT}} is {root}. It must change nothing. Carry on with the current task meanwhile, and '
+            'at the end of it tell the user the result in a few sentences. If they agree to a change, go on with step 5.')
 
 
 def show(folder):

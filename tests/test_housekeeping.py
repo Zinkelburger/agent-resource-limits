@@ -316,6 +316,39 @@ class Notes(unittest.TestCase):
         self.assertEqual(second, [])
 
 
+class Review(unittest.TestCase):
+    def test_asks_when_due_until_it_is_done(self):
+        env = {'AGENT_LIMITS_REVIEW_DAYS': '7', 'CLAUDE_CODE_ENTRYPOINT': 'cli'}
+        daily = Path(h.limits.RUN, 'tidied/review')
+        with tempfile.TemporaryDirectory() as data, mock.patch.dict(os.environ, env), \
+                mock.patch.multiple(h.limits, DATA=data, LOG=data + '/events.jsonl', REVIEWED=data + '/reviewed'):
+            self.addCleanup(daily.unlink, missing_ok=True)
+            Path(h.limits.LOG).write_text('{"event": "command"}\n' * 199)
+            self.assertIsNone(h.review({}), 'the first period has only started')
+            os.utime(h.limits.REVIEWED, (OLD, OLD))
+            self.assertIsNone(h.review({}), 'too few commands')
+            h.limits.log('command')
+            for name, value in (('CLAUDE_CODE_ENTRYPOINT', 'sdk-cli'), ('AGENT_LIMITS_REVIEW_DAYS', '0')):
+                with mock.patch.dict(os.environ, {name: value}):
+                    self.assertIsNone(h.review({}), name)
+            self.assertIn('skills/improve/SKILL.md', h.review({}))
+            self.assertIsNone(h.review({}), 'once a day')
+            os.utime(daily, (OLD, OLD))
+            self.assertIsNotNone(h.review({}), 'again, as nobody did it')
+            os.utime(daily, (OLD, OLD))
+            Path(h.limits.LOG).write_text('')  # the lines above are not whole events
+            subprocess.run([sys.executable, str(SCRIPT.parent / 'report.py')], check=True, capture_output=True,
+                           env={**os.environ, 'CLAUDE_PLUGIN_DATA': data})
+            self.assertIsNone(h.review({}), 'it was done')
+            # Someone who never set it is told once that they can, and no review is started.
+            Path(h.limits.LOG).write_text('{"event": "command"}\n' * 200)
+            del os.environ['AGENT_LIMITS_REVIEW_DAYS']
+            os.utime(h.limits.REVIEWED, (OLD, OLD))
+            self.assertIn('Do not start it yourself', h.review({}))
+            os.utime(daily, (OLD, OLD))
+            self.assertIsNone(h.review({}), 'only once')
+
+
 class Hook(unittest.TestCase):
     def test_bad_input_is_silent_and_succeeds(self):
         for text in ('', 'nonsense', '3', '{"cwd": 3}'):

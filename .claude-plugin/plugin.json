@@ -1,6 +1,6 @@
 {
   "name": "agent-resource-limits",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Stops parallel Claude Code sessions from freezing your Linux desktop. Agents use the CPU your apps leave free, share one memory cap, take turns on heavy commands, and clean up what they leave in memory and on disk.",
   "author": { "name": "Andrew Bernal" },
   "license": "MIT",
