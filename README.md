@@ -75,6 +75,10 @@ What it did is recorded in `~/.claude/plugins/data/agent-resource-limits-agent-r
 
 `/plugin uninstall agent-resource-limits@agent-resource-limits`. This also deletes the log, unless you add `--keep-data` to `claude plugin uninstall`. Open sessions stay in the group until you close them, and the group is gone after a reboot.
 
+## Optional extra: no waiting on `rm` prompts
+
+Claude Code stops to ask about a risky `rm` even in bypass permissions mode. [`extras/no-rm-prompts`](extras/no-rm-prompts/) is a separate hook that answers "no" at once and tells Claude what to do instead. Installing the plugin does not turn it on; its README has the two steps.
+
 ## Similar tools
 
 [loadguard](https://github.com/Getty/loadguard) limits each session separately and refuses heavy commands when memory is short. [heavy-queue](https://github.com/Prains/heavy-queue) and [agent-traffic](https://github.com/goldyndevs/agent-traffic) queue builds and also work on macOS.
