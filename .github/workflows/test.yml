@@ -17,3 +17,4 @@ jobs:
           echo "XDG_RUNTIME_DIR=/run/user/$(id -u)" >> "$GITHUB_ENV"
           echo "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus" >> "$GITHUB_ENV"
       - run: python3 tests/test_resource_limits.py -v
+      - run: python3 tests/test_housekeeping.py -v

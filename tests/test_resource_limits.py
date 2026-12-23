@@ -14,6 +14,7 @@ SCRIPT = Path(__file__).resolve().parent.parent / 'scripts' / 'resource_limits.p
 SLICE = f'agentlimitstest{os.getpid()}.slice'
 os.environ['AGENT_LIMITS_SLICE'] = SLICE
 os.environ['CLAUDE_PLUGIN_DATA'] = tempfile.mkdtemp()  # never the real log
+os.environ['AGENT_LIMITS_NO_CLEANUP'] = '1'  # the hooks run for real here, and would tidy the real machine
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(SCRIPT.parent))
 import resource_limits as b  # noqa: E402
@@ -91,7 +92,7 @@ class Hooks(unittest.TestCase):
         # missing file, and Claude Code takes a 2 as "block this command".
         hooks = json.loads((SCRIPT.parent.parent / 'hooks' / 'hooks.json').read_text())['hooks']
         commands = [h['command'] for groups in hooks.values() for g in groups for h in g['hooks']]
-        self.assertEqual(len(commands), 4)
+        self.assertEqual(len(commands), 5)
         for command in commands:
             r = subprocess.run(['sh', '-c', command], input='{}', capture_output=True, text=True,
                                env={**os.environ, 'CLAUDE_PLUGIN_ROOT': '/nonexistent'})

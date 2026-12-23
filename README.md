@@ -39,7 +39,33 @@ This is one machine, and the load varied: 77 to 159 threads wanted CPU in the ru
 3. **Heavy commands take turns.** A build or test run waits until fewer threads are running than you have cores, for up to 4 minutes, then starts anyway. agent-resource-limits learns which commands are heavy from how long they took and how much CPU they used, so it covers your own scripts too. Commands like `git` and `ls` never wait.
 4. **Fewer false alarms.** When a command fails on an overloaded machine, Claude is told so, and can rerun it before it starts fixing a timeout that is not a bug.
 
-It is one Python file with no dependencies, and makes no network requests. If anything in it fails, your command runs as normal.
+5. **Claude hears about its own mess.** On many Linux systems `/tmp` is in RAM, so big temporary files slow down everything. Claude is told when its session keeps too much there, holds a lot of memory, or left a program running after the command that started it was over.
+6. **Old files leave memory.** When a session is closed and its temporary files are untouched for 6 hours, they move to `/var/tmp/claude-<uid>/closed` on disk, and are deleted there after 14 days.
+7. **Lost browsers are closed.** Agents often leave headless Chromes behind. One is closed when the program that started it is gone, its profile is in a temporary folder, and for about an hour nothing was connected to it and it did no work.
+8. **Finished branches go.** Once a day, in every repository you used Claude Code in, it removes branches and worktrees that an agent made, that are merged into your main branch, and that nobody touched for a week.
+
+The cleanup runs inside Claude Code's hooks, at most once an hour and only while you use Claude Code. There is no background service to install.
+
+It is plain Python with no dependencies, and makes no network requests. If anything in it fails, your command runs as normal.
+
+## What it will not remove
+
+- Files of a session that is open, or that any program is using. If it cannot tell which sessions are open, it moves nothing.
+- Programs, other than those headless browsers. It tells Claude about them and does not stop them.
+- Branches that are not merged, and branches with names that agents do not use. It only looks at `claude/`, `codex/`, `cursor/`, `agent-`, `worktree-` and similar.
+- Worktrees with uncommitted changes, that are locked, or with an ignored file such as `.env` that differs from the one in your main checkout. Ignored folders such as `node_modules` do go.
+
+`/agent-resource-limits:clean` lists all of these, so you can decide. To get a removed branch back, find its commit in the log and run `git branch <name> <commit>`.
+
+## Keep Claude's temporary files out of RAM
+
+If `findmnt /tmp` says `tmpfs`, you can avoid most of the problem. Add this to `~/.claude/settings.json`, for new sessions:
+
+```json
+"env": { "CLAUDE_CODE_TMPDIR": "/var/tmp" }
+```
+
+A plugin cannot set this for you.
 
 ## Requirements
 
@@ -52,7 +78,7 @@ Tested on Fedora 44 and Ubuntu 24.04. On Ubuntu 22.04, systemd does not let a no
 
 - **Agents are slower while your apps are busy.** That is the point, but a game or a long build of your own will slow them down a lot.
 - **Containers are not covered.** Docker and Podman run them outside the session.
-- **Commands started with `systemd-run` are not covered**, since they choose their own group.
+- **Commands started with `systemd-run` are not covered**, since they choose their own group. Chrome does this too, headless or not. `/agent-resource-limits:clean` lists headless browsers that were left behind, before they are closed.
 - **Every shell command starts Python twice**, once before and once after it. Each start takes about 20 ms of CPU.
 
 ## Settings
@@ -63,10 +89,12 @@ Set these in the environment that starts `claude`.
 |---|---|
 | `AGENT_LIMITS_OFF=1` | Leaves this session alone |
 | `AGENT_LIMITS_MAX_WAIT=60` | Longest wait for a turn, in seconds (default 240) |
+| `AGENT_LIMITS_NO_CLEANUP=1` | Moves and deletes nothing. Claude is still told about its own mess |
+| `AGENT_LIMITS_DISK=/path` | Where old temporary files go (default `/var/tmp`) |
 
 ## Log
 
-What it did is recorded in `~/.claude/plugins/data/agent-resource-limits-agent-resource-limits/events.jsonl`: which programs ran, for how long, how long they waited, and how busy the machine was. It holds program names and not full commands, stays under 10 MB, and never leaves your machine.
+What it did is recorded in `~/.claude/plugins/data/agent-resource-limits-agent-resource-limits/events.jsonl`: which programs ran, for how long, how long they waited, and how busy the machine was. It also lists what was moved or removed. It holds program names and not full commands, stays under 10 MB, and never leaves your machine.
 
 - `/agent-resource-limits:improve` has Claude read the log and suggest changes to the plugin.
 - `python3 scripts/report.py 7` prints a summary of the last 7 days.
@@ -85,6 +113,6 @@ Claude Code stops to ask about a risky `rm` even in bypass permissions mode. [`e
 
 ## Development
 
-`python3 tests/test_resource_limits.py` runs the tests, including live ones in a temporary systemd group.
+`python3 tests/test_resource_limits.py` and `python3 tests/test_housekeeping.py` run the tests, including live ones in a temporary systemd group.
 
 Not affiliated with Anthropic. MIT licence.

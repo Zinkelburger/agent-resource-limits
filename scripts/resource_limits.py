@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """agent-resource-limits: keep parallel Claude Code sessions from taking over a Linux desktop.
 
-Three things, all driven by Claude Code hooks:
+Four things, all driven by Claude Code hooks:
 
 1. Every session moves into one systemd slice with the lowest CPU weight and
    one memory cap. Desktop apps go first; agents share what is left.
@@ -9,9 +9,12 @@ Three things, all driven by Claude Code hooks:
    from how long a command took before and how much CPU it used.
 3. When a command fails while the machine is overloaded, Claude is told so,
    and can rerun it before treating a timeout as a bug.
+4. Once a minute at most, housekeeping.py looks at what the session itself holds:
+   files in a RAM-backed /tmp, memory, programs left running. Once an hour it
+   cleans up after sessions that are closed.
 
 Every failure in here is ignored on purpose: a broken helper must never stop
-a command. Nothing is written outside the plugin's data directory and
+a command. This file writes only to the plugin's data directory and
 $XDG_RUNTIME_DIR, which is empty again after a reboot.
 """
 import contextlib
@@ -48,6 +51,7 @@ SLOW_SECONDS = 10    # a command this long, that also uses CPU, is worth queuein
 SETTLE_SECONDS = 4   # time for a started command to show up as load
 MIN_FREE_MEMORY = 0.10
 KEEP = 7             # past runs remembered per command
+LOOK_EVERY = 60      # seconds between looks at what a session holds
 PATIENCE = 30        # seconds to give systemd, which can take over 10 on a loaded machine
 
 
@@ -486,6 +490,28 @@ def before(event):
     save_json(note_path(event), note)
 
 
+def look_around(event):
+    """Not after a failure: that hook is not in the background, and Claude waits for it."""
+    path = os.path.join(RUN, 'looked', re.sub(r'\W', '_', str(event.get('session_id')))[:80])
+    with contextlib.suppress(OSError):
+        if time.time() - os.path.getmtime(path) < LOOK_EVERY:
+            return
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, 'w'):
+        pass
+    sys.dont_write_bytecode = True
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import housekeeping
+    found = []
+    for look in (housekeeping.notes, lambda e: [housekeeping.tidy(e)]):
+        try:
+            found += filter(None, look(event))
+        except Exception as error:
+            log('error', action='look', error=repr(error))
+    if found:
+        tell_claude(event, f'{NAME}: ' + ' Also, '.join(found))
+
+
 def after(event):
     note = load_json(note_path(event), {})
     with contextlib.suppress(OSError):
@@ -562,6 +588,8 @@ def main():
     try:
         event = json.load(sys.stdin)
         {'session': lambda e: join_slice(), 'before': before, 'after': after}[action](event)
+        if action == 'after' and event['hook_event_name'] == 'PostToolUse':
+            look_around(event)  # last, since cleaning up can take a while
     except Exception as error:  # never stand in the way of a command
         log('error', action=action, error=repr(error))
 

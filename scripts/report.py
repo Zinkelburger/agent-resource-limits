@@ -75,6 +75,10 @@ def main():
     warned = [c for c in commands if c['warned']]
     print(f'\nFAILED WHILE OVERLOADED: Claude was told ({len(warned)})')
     tops(warned, lambda c: c['seconds'])
+    moved, removed = kinds['moved'], collections.Counter(e['kind'] for e in kinds['removed'])
+    print(f'\nHOUSEKEEPING: Claude was told about its own mess {len(kinds["told"])} times; '
+          f'{sum(e["bytes"] for e in moved) / 2**30:.1f} GB moved from memory to disk; removed '
+          + (', '.join(f'{n} x {kind}' for kind, n in removed.items()) or 'nothing'))
     print(f'\nERRORS IN THE PLUGIN ({len(kinds["error"])})')
     for text, n in collections.Counter(f'{e["action"]}: {e["error"]}' for e in kinds['error']).most_common(8):
         print(f'  {n:4} x {text[:200]}')
