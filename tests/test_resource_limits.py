@@ -9,6 +9,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 SCRIPT = Path(__file__).resolve().parent.parent / 'scripts' / 'resource_limits.py'
 SLICE = f'agentlimitstest{os.getpid()}.slice'
@@ -76,6 +77,39 @@ class Heavy(unittest.TestCase):
 
     def test_a_starved_run_does_not_make_it_light(self):
         self.assertTrue(b.is_heavy('t.sh', {'t.sh': [[40, 3], [400, .2], [400, .2]]}))
+
+
+class Waiting(unittest.TestCase):
+    def test_no_longer_than_the_command_usually_runs(self):
+        history = {'t.sh': [[20, 3], [30, 3], [90, 3]], 'big.sh': [[900, 9], [900, 9]], 'python3': [[1, 9], [1, 9]]}
+        self.assertEqual(b.worth_waiting(['t.sh'], history), 30)
+        self.assertEqual(b.worth_waiting(['python3', 't.sh'], history), 30)
+        self.assertEqual(b.worth_waiting(['big.sh', 't.sh'], history), b.LONGEST_WAIT)
+        self.assertEqual(b.worth_waiting(['cargo test'], {}), b.FIRST_WAIT)
+        self.assertEqual(b.worth_waiting(['cargo test'], {'cargo test': [[2, 3]]}), b.SHORTEST_WAIT)
+        self.assertEqual(b.worth_waiting([], {}), b.SHORTEST_WAIT)
+
+    def test_background_work_does_not_hold_up_the_queue(self):
+        loop = [sys.executable, '-c', 'while True: pass']
+        jobs = [subprocess.Popen(['nice', '-n', '19', *loop]), subprocess.Popen(loop)]
+        try:
+            time.sleep(0.3)
+            steady = b.steady_cpu()
+            self.assertIn(str(jobs[0].pid), steady)
+            self.assertNotIn(str(jobs[1].pid), steady)
+            for threads, cpu, expected in ((b.CORES + 5, 6.9, None), (b.CORES + 5, 5.2, 'wanted'), (b.CORES, 0, 'wanted')):
+                looks = iter([{'7': 100.0}, {'7': 100.0 + cpu, '8': 50.0}])
+                clock = iter([0.0, 1.0])
+                with mock.patch.object(b, 'steady_cpu', lambda: next(looks)), mock.patch.object(b.time, 'sleep'), \
+                        mock.patch.object(b.time, 'monotonic', lambda: next(clock)), \
+                        mock.patch.object(b, 'running_threads', lambda: threads), \
+                        mock.patch.object(b, 'memory', lambda: {'MemAvailable': 9, 'MemTotal': 10}):
+                    why = b.shortage()
+                self.assertTrue(why is None if expected is None else expected in why, (threads, cpu, why))
+        finally:
+            for job in jobs:
+                job.kill()
+                job.wait()
 
 
 class Names(unittest.TestCase):

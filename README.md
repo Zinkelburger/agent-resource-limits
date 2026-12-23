@@ -36,10 +36,10 @@ This is one machine, and the load varied: 77 to 159 threads wanted CPU in the ru
 
 1. **Desktop first.** Every Claude Code session moves into one systemd group with the lowest CPU weight. Agents still use every core that your apps leave idle.
 2. **One memory cap.** All sessions together can use 75% of RAM. Past that, the kernel kills a process inside the group, usually the biggest one, and not your browser.
-3. **Heavy commands take turns.** A build or test run waits until fewer threads are running than you have cores, for up to 4 minutes, then starts anyway. agent-resource-limits learns which commands are heavy from how long they took and how much CPU they used, so it covers your own scripts too. Commands like `git` and `ls` never wait.
+3. **Heavy commands take turns.** A build or test run waits until fewer threads are running than you have cores, then starts. It never waits longer than it usually runs, or 4 minutes. Background jobs that have been going for longer than that do not hold it up. agent-resource-limits learns which commands are heavy from how long they took and how much CPU they used, so it covers your own scripts too. Commands like `git` and `ls` never wait.
 4. **Fewer false alarms.** When a command fails on an overloaded machine, Claude is told so, and can rerun it before it starts fixing a timeout that is not a bug.
 
-5. **Claude hears about its own mess.** On many Linux systems `/tmp` is in RAM, so big temporary files slow down everything. Claude is told when its session keeps too much there, holds a lot of memory, or left a program running after the command that started it was over.
+5. **Claude hears about its own mess.** On many Linux systems `/tmp` is in RAM, so big temporary files slow down everything. Claude is told when its session keeps too much there, holds a lot of memory, or left a program running after the command that started it was over, such as a model that still holds video memory. It is also told when its model and another session's are competing for the GPU.
 6. **Old files leave memory.** When a session is closed and its temporary files are untouched for 6 hours, they move to `/var/tmp/claude-<uid>/closed` on disk, and are deleted there after 14 days.
 7. **Lost browsers are closed.** Agents often leave headless Chromes behind. One is closed when the program that started it is gone, its profile is in a temporary folder, and for about an hour nothing was connected to it and it did no work.
 8. **Finished branches go.** Once a day, in every repository you used Claude Code in, it removes branches and worktrees that an agent made, that are merged into your main branch, and that nobody touched for a week.
@@ -77,6 +77,7 @@ Tested on Fedora 44 and Ubuntu 24.04. On Ubuntu 22.04, systemd does not let a no
 ## Good to know
 
 - **Agents are slower while your apps are busy.** That is the point, but a game or a long build of your own will slow them down a lot.
+- **The GPU is not limited.** A model may use all of it when nothing else does. When an app needs it too, sharing is up to your graphics driver. On the one laptop measured (AMD Radeon 890M), apps went first: a test app that needs nearly the whole GPU drew a frame in 16.0 ms alone and in 14.9 ms beside an 8B model running flat out. Other GPUs may do worse. With NVIDIA's own driver, Claude is not told about the GPU, because the driver does not say which program uses it.
 - **Containers are not covered.** Docker and Podman run them outside the session.
 - **Commands started with `systemd-run` are not covered**, since they choose their own group. Chrome does this too, headless or not. `/agent-resource-limits:clean` lists headless browsers that were left behind, before they are closed.
 - **Every shell command starts Python twice**, once before and once after it. Each start takes about 20 ms of CPU.

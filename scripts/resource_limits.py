@@ -52,6 +52,9 @@ SLOW_SECONDS = 10    # a command this long, that also uses CPU, is worth queuein
 SETTLE_SECONDS = 4   # time for a started command to show up as load
 MIN_FREE_MEMORY = 0.10
 KEEP = 7             # past runs remembered per command
+LONGEST_WAIT = 240   # seconds for a turn, and less for a command that is usually over sooner
+SHORTEST_WAIT = 10
+FIRST_WAIT = 60      # for a command that has not run before
 LOOK_EVERY = 60      # seconds between looks at what a session holds
 PATIENCE = 30        # seconds to give systemd, which can take over 10 on a loaded machine
 
@@ -182,6 +185,13 @@ def is_heavy(name, history):
             and max(c for _, c in runs) >= 0.5)
 
 
+def worth_waiting(names, history):
+    """Seconds: a command never waits longer than it usually runs."""
+    usual = [sorted(s for s, _ in history[n])[len(history[n]) // 2] if history.get(n) else FIRST_WAIT
+             for n in names if is_heavy(n, history)]
+    return min(LONGEST_WAIT, max([SHORTEST_WAIT, *usual]))
+
+
 def remember(names, seconds, cores):
     os.makedirs(DATA, exist_ok=True)
     with open(os.path.join(DATA, 'lock'), 'w') as lock:
@@ -203,12 +213,36 @@ def running_threads():
         return max(0, int(f.read().split()[3].split('/')[0]) - 1)
 
 
+def steady_cpu():
+    """pid -> CPU seconds, for what a waiting command cannot outwait.
+
+    That is anything older than the longest wait, and anything that was given a low
+    priority because it is meant to run in the background.
+    """
+    tick, found = os.sysconf('SC_CLK_TCK'), {}
+    with open('/proc/uptime') as f:
+        latest = float(f.read().split()[0]) - LONGEST_WAIT
+    for entry in os.listdir('/proc'):
+        if entry.isdigit():
+            with contextlib.suppress(OSError, ValueError):
+                with open(f'/proc/{entry}/stat') as f:
+                    text = f.read()
+                fields = text[text.rindex(')') + 2:].split()
+                if int(fields[16]) >= 10 or int(fields[19]) / tick < latest:
+                    found[entry] = (int(fields[11]) + int(fields[12])) / tick
+    return found
+
+
 def sample_running(seconds=1.0):
-    samples = []
+    """(threads that want a core, how many of those belong to steady background work)"""
+    samples, before, started = [], steady_cpu(), time.monotonic()
     for _ in range(8):
         samples.append(running_threads())
         time.sleep(seconds / 8)
-    return sorted(samples)[4]
+    after, passed = steady_cpu(), time.monotonic() - started
+    steady = sum(max(0, after[pid] - before[pid]) for pid in after.keys() & before.keys()) / passed
+    threads = sorted(samples)[4]
+    return threads, min(threads, int(steady))
 
 
 def memory():
@@ -241,8 +275,8 @@ def shortage():
     m = memory()
     if m['MemAvailable'] < MIN_FREE_MEMORY * m['MemTotal']:
         return f"only {m['MemAvailable'] / 2**30:.1f} GB of memory free"
-    running = sample_running()
-    if running >= CORES:
+    running, steady = sample_running()
+    if running - steady >= CORES:
         return f'{running} threads wanted {CORES} cores'
     return None
 
@@ -478,10 +512,10 @@ def before(event):
         # Logged first: a turn with no command after it was cancelled while it waited.
         log('turn', **about(event, names))
         try:
-            limit = min(540.0, float(os.environ.get('AGENT_LIMITS_MAX_WAIT', '')))
+            most = min(540.0, float(os.environ.get('AGENT_LIMITS_MAX_WAIT', '')))
         except ValueError:
-            limit = 240.0
-        waited, reason = wait_for_room(limit)
+            most = LONGEST_WAIT
+        waited, reason = wait_for_room(min(most, worth_waiting(names, history)))
         if waited >= 20:
             tell_claude(event, f'{NAME}: this command waited {waited:.0f}s for its turn because {reason}. '
                                'Other Claude Code sessions share this machine; the wait is not part of its run time.')
@@ -567,7 +601,7 @@ def status():
     if outside:
         line('outside', f'{outside} Claude Code processes are not in the group (problem unless AGENT_LIMITS_OFF=1)')
     m = memory()
-    line('machine', f"{sample_running()} threads want {CORES} cores, "
+    line('machine', f"{sample_running()[0]} threads want {CORES} cores, "
                     f"{m['MemAvailable'] / 2**30:.0f} GB of memory free")
     history = load_json(history_path(), {})
     heavy = [n for n in history if is_heavy(n, history)]

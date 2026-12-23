@@ -36,6 +36,8 @@ CONFIG = os.environ.get('CLAUDE_CONFIG_DIR') or os.path.expanduser('~/.claude')
 FILES_SHARE = 0.02      # of RAM in temporary files, before Claude is told
 MEMORY_SHARE = 0.20     # of RAM in one session's programs, before Claude is told
 LEFTOVER_AGE = HOUR / 2
+GPU_JOB = GB / 2        # of video memory; less is an ordinary program that draws something
+GPU_BUSY = 0.2          # of the GPU, before two programs count as competing for it
 SCRATCH_IDLE = 6 * HOUR       # then a closed session's temporary files move to disk
 SCRATCH_KEEP = 14 * 24 * HOUR  # and are deleted there
 REVIEW_COMMANDS = 200         # fewer say too little
@@ -361,6 +363,76 @@ def details(pid):
     return alive, (int(fields[11]) + int(fields[12])) / tick, size
 
 
+def gpu_use(text):
+    """(client, bytes of video memory, seconds of work) from what a graphics driver says about an open file."""
+    fields = dict(line.split(':', 1) for line in text.splitlines() if line.startswith('drm-'))
+    size, work = {'resident': 0, 'memory': 0}, 0
+    for name, value in fields.items():
+        number, *unit = value.split() or ['']
+        memory = re.match(r'drm-(resident|memory)-(vram|local)', name)
+        if number.isdigit() and memory:
+            size[memory[1]] += int(number) * {'KiB': 2**10, 'MiB': 2**20}.get(''.join(unit), 1)
+        elif number.isdigit() and name.startswith('drm-engine-') and unit == ['ns']:
+            work += int(number) / 1e9
+    return fields.get('drm-client-id', '').strip(), size['resident'] or size['memory'], work  # old kernels lack one
+
+
+def gpu_clients(pid):
+    """(bytes of video memory, seconds of GPU work) of a process.
+
+    AMD and Intel drivers publish this. NVIDIA's own driver does not, and counts as 0 here.
+    """
+    clients = {}
+    with contextlib.suppress(OSError):
+        for n in os.listdir(f'/proc/{pid}/fd'):
+            with contextlib.suppress(OSError):
+                if os.readlink(f'/proc/{pid}/fd/{n}').startswith('/dev/dri/'):
+                    with open(f'/proc/{pid}/fdinfo/{n}') as f:
+                        client, *use = gpu_use(f.read())
+                    clients[client] = use  # one client can have several files open
+    return sum(size for size, _ in clients.values()), sum(work for _, work in clients.values())
+
+
+def gpu_jobs(seconds=1.0):
+    """Programs of agents that hold video memory: pid -> (group, bytes, share of the GPU in use)."""
+    first = {}
+    for pid in limits.processes():
+        with contextlib.suppress(OSError):
+            group = limits.cgroup_of(pid)
+            if limits.covered(group):
+                size, work = gpu_clients(pid)
+                if size >= GPU_JOB:
+                    first[pid] = group, size, work
+    if not first:
+        return {}
+    started = time.monotonic()
+    time.sleep(seconds)
+    passed = time.monotonic() - started
+    return {pid: (group, size, max(0, gpu_clients(pid)[1] - work) / passed)
+            for pid, (group, size, work) in first.items()}
+
+
+def gpu_rivals(group):
+    """Programs of this session and of others that compete for the GPU, and what to tell Claude.
+
+    Apps are left out. The one GPU this was measured on draws them first anyway, see AGENTS.md.
+    """
+    jobs = {pid: job for pid, job in gpu_jobs().items() if job[2] >= GPU_BUSY}
+    mine = sorted(pid for pid, job in jobs.items() if job[0] == group)
+    others = sorted(pid for pid, job in jobs.items() if job[0] != group)
+    if not mine or not others:
+        return [], ''
+    tree = limits.processes()
+
+    def names(pids):
+        return ', '.join(f"{tree.get(p, (0, '?'))[1]} (pid {p}, {gb(jobs[p][1])} of video memory)" for p in pids)
+
+    return mine + others, (
+        f'the GPU is shared right now: {names(mine)} of this session and {names(others)} of another session both work '
+        'on it, so each slows the other down. If yours can wait, run it when the other one is done. Leave the other '
+        'one alone, and do not trust timings taken meanwhile.')
+
+
 def left_running(group, session):
     """Old, costly process trees in a session's group that the session no longer has as children."""
     tree, roots = limits.processes(), {}
@@ -383,6 +455,7 @@ def left_running(group, session):
             for pid in pids:
                 with contextlib.suppress(OSError):
                     _, seconds, held = details(pid)
+                    held += gpu_clients(pid)[0]
                     cpu, size = cpu + seconds, size + held
                     biggest = max(biggest, (seconds + held / 2**20, tree[pid][1]))
             if alive >= LEFTOVER_AGE and (size >= GB / 2 or cpu / alive >= 0.5):
@@ -502,6 +575,10 @@ def notes(event):
         top = ', '.join(f"{tree.get(pid, (0, '?'))[1]} (pid {pid}, {gb(size)})" for size, pid in sorted(sizes)[:-4:-1])
         found.append(f"programs started by this session hold {gb(stat['anon'])} of memory, most of it in {top}. "
                      'Stop what you no longer need, or run fewer at once.')
+    rivals, text = gpu_rivals(group)
+    if rivals and rivals != told.get('gpu'):
+        told['gpu'] = rivals
+        found.append(text)
     old = [p for p in left_running(group, session) if p['pid'] not in told.get('pids', [])]
     if old:
         told['pids'] = told.get('pids', []) + [p['pid'] for p in old]
@@ -511,7 +588,7 @@ def notes(event):
     if found:
         limits.save_json(told_path, told)
         limits.log('told', session=event.get('session_id'), files_gb=round(files / GB, 1),
-                   memory_gb=round(stat['anon'] / GB, 1), running=[p['name'] for p in old])
+                   memory_gb=round(stat['anon'] / GB, 1), running=[p['name'] for p in old], gpu=len(rivals))
     return found
 
 

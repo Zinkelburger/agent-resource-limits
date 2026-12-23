@@ -316,6 +316,40 @@ class Notes(unittest.TestCase):
         self.assertEqual(second, [])
 
 
+AMD = '''pos:\t0
+drm-driver:\tamdgpu
+drm-client-id:\t1083
+drm-total-vram:\t9 GiB
+drm-resident-vram:\t2048 MiB
+drm-memory-vram:\t2097152 KiB
+drm-memory-gtt: \t2048 KiB
+drm-engine-gfx:\t1000000000 ns
+drm-engine-compute:\t3000000000 ns
+drm-engine-capacity-video:\t2
+'''
+
+
+class Gpu(unittest.TestCase):
+    def test_reads_what_the_driver_says(self):
+        self.assertEqual(h.gpu_use(AMD), ('1083', 2 * h.GB, 4.0))
+        self.assertEqual(h.gpu_use(AMD.replace('drm-resident-vram', 'x'))[1], 2 * h.GB)
+        self.assertEqual(h.gpu_use('pos:\t0\n'), ('', 0, 0))
+        self.assertEqual(h.gpu_clients(os.getpid()), (0, 0))
+
+    def test_only_two_busy_sessions_compete(self):
+        def rivals(**jobs):
+            with mock.patch.object(h, 'gpu_jobs', lambda: {int(k[1:]): (g, h.GB, use) for k, (g, use) in jobs.items()}):
+                return h.gpu_rivals('/a')
+        self.assertEqual(rivals()[0], [])
+        self.assertEqual(rivals(p1=('/a', 1))[0], [], 'one model alone may use all of it')
+        self.assertEqual(rivals(p1=('/a', 1), p2=('/a', 1))[0], [])
+        self.assertEqual(rivals(p1=('/a', 1), p2=('/b', 0.01))[0], [], 'the other one is idle')
+        self.assertEqual(rivals(p1=('/b', 1), p2=('/c', 1))[0], [], 'not about this session')
+        pids, text = rivals(p2=('/a', 0.5), p1=('/b', 0.5))
+        self.assertEqual(pids, [2, 1])
+        self.assertIn('1.0 GB of video memory', text)
+
+
 class Review(unittest.TestCase):
     def test_asks_when_due_until_it_is_done(self):
         env = {'AGENT_LIMITS_REVIEW_DAYS': '7', 'CLAUDE_CODE_ENTRYPOINT': 'cli'}

@@ -50,6 +50,10 @@ In a `command`, `start` and `end` hold the machine's state: `threads` wanting a 
 - **The output of an async hook goes to Claude and not to the user.** `additionalContext` from an async `PostToolUse` hook arrives with a later tool call in the same turn.
 - **The load average is misleading here.** It counts throttled work. Use the running-thread count.
 
+- **Pausing a GPU job to help apps did nothing here.** On a Radeon 890M (Mesa 26, Vulkan `llama-server`), a full-screen OpenGL app drew no slower beside Qwen3-VL 4B or 8B, even with video memory 99% full: median 16.0 ms alone, 14.9 beside the 8B model, 15.5 with that model stopped for 200 of every 220 ms. The model gave way instead. So there is no throttle, only a note when two sessions compete. Measure a card that behaves differently before adding one; `SIGSTOP` in short pulses works without root.
+- **A model server holds video memory without showing up as RAM or CPU.** `/proc/<pid>/fdinfo` has it, for AMD and Intel.
+- **Waiting for something that will not end soon is wasted.** The first version counted hours-old and `nice` jobs as load, and every command gave up only after 4 minutes: 9 hours of waiting in half a day, over 1,415 heavy commands, and 412 of them waited longer than they ran.
+
 ## Test
 
 `python3 tests/test_resource_limits.py`, `python3 tests/test_housekeeping.py`, and `claude plugin validate . --strict`. For a real session that does not touch the others, set `AGENT_LIMITS_SLICE=agentlimitstry.slice` and run `claude -p "..." --plugin-dir . --allowedTools Bash`.
@@ -59,6 +63,7 @@ If the plugin was installed from this folder, open sessions run these files dire
 ## Not known yet
 
 - How much the queue helps. The CPU group and memory cap are measured; the queue is not.
+- How much the shorter waits help in practice. Replaying the log above, the new limits alone would cut 548 minutes of waiting to at most 234.
 - Whether the 4-minute limit, the 10-second threshold for heavy and "fewer threads than cores" are good values.
 - Whether the thresholds in `housekeeping.py` are good values, and how often Claude acts on the notes.
 - How well it works elsewhere. The tests pass on Ubuntu 24.04, but the measurements are all from one Fedora laptop. Ubuntu 22.04 does not delegate the CPU controller to users, so only the queue works there.
